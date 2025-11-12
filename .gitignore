@@ -1,0 +1,14 @@
+node_modules/
+.next/
+dist/
+out/
+build/
+.env
+.env.local
+.env.*.local
+logs/
+*.log
+nohup.out
+.DS_Store
+Thumbs.db
+.vscode/

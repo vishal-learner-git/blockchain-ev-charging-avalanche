@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EV Charging Dashboard</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .card {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            margin: 20px 0;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .status {
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 16px;
+            font-size: 12px;
+            font-weight: bold;
+        }
+        .status.available { background: #e7f3ff; color: #0066cc; }
+        .status.charging { background: #e7ffe7; color: #009900; }
+        .status.offline { background: #ffe7e7; color: #cc0000; }
+        .button {
+            background: #007bff;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 5px;
+        }
+        .button:hover { background: #0056b3; }
+        .button:disabled { background: #ccc; cursor: not-allowed; }
+        .button.danger { background: #dc3545; }
+        .button.danger:hover { background: #c82333; }
+        .log {
+            background: #f8f9fa;
+            border: 1px solid #dee2e6;
+            border-radius: 4px;
+            padding: 10px;
+            height: 200px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        .metrics {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+        }
+        .metric {
+            text-align: center;
+            padding: 15px;
+            border-radius: 8px;
+            background: linear-gradient(45deg, #f8f9fa, #e9ecef);
+        }
+        .metric-value {
+            font-size: 24px;
+            font-weight: bold;
+            color: #495057;
+        }
+        .metric-label {
+            font-size: 12px;
+            color: #6c757d;
+            margin-top: 5px;
+        }
+        .wallet-section {
+            background: #e8f5e8;
+            border: 2px solid #28a745;
+            border-radius: 8px;
+            padding: 15px;
+            margin: 10px 0;
+        }
+        .error {
+            background: #f8d7da;
+            border: 1px solid #f5c6cb;
+            color: #721c24;
+            padding: 10px;
+            border-radius: 4px;
+            margin: 10px 0;
+        }
+    </style>
+    <script src="https://cdn.ethers.io/lib/ethers-5.7.2.umd.min.js"></script>
+</head>
+<body>
+    <h1>🔋 EV Charging Station Dashboard</h1>
+    
+    <!-- Wallet Connection Section -->
+    <div class="card wallet-section">
+        <h3>💳 Wallet Connection</h3>
+        <div id="wallet-status">
+            <button class="button" onclick="connectWallet()">Connect Wallet</button>
+            <span id="wallet-address"></span>
+        </div>
+        <div id="balance-display" style="margin-top: 10px;">
+            <strong>Balance: </strong><span id="balance">0</span> AVAX
+            <button class="button" onclick="topUpBalance()" id="topup-btn" disabled>Top Up 0.1 AVAX</button>
+        </div>
+    </div>
+
+    <!-- System Status -->
+    <div class="card">
+        <h3>🔧 System Status</h3>
+        <div class="metrics">
+            <div class="metric">
+                <div class="metric-value" id="backend-status">Checking...</div>
+                <div class="metric-label">Backend API</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="charger-count">0</div>
+                <div class="metric-label">Connected Chargers</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="blockchain-status">Checking...</div>
+                <div class="metric-label">Blockchain</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Charger Control -->
+    <div class="card">
+        <h3>⚡ Charger Control</h3>
+        <div id="charger-info">
+            <p><strong>Charger ID:</strong> <span id="charger-id">CHARGER001</span></p>
+            <p><strong>Status:</strong> <span id="charger-status" class="status">Unknown</span></p>
+            <p><strong>Current Session:</strong> <span id="session-info">None</span></p>
+        </div>
+        <div style="margin-top: 15px;">
+            <button class="button" onclick="startCharging()" id="start-btn" disabled>🚗 Start Charging</button>
+            <button class="button danger" onclick="stopCharging()" id="stop-btn" disabled>⏹️ Stop Charging</button>
+        </div>
+    </div>
+
+    <!-- Session Metrics -->
+    <div class="card">
+        <h3>📊 Current Session</h3>
+        <div class="metrics">
+            <div class="metric">
+                <div class="metric-value" id="energy-consumed">0.0</div>
+                <div class="metric-label">kWh Consumed</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="session-cost">0.000</div>
+                <div class="metric-label">Cost (AVAX)</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="session-duration">00:00:00</div>
+                <div class="metric-label">Duration</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Activity Log -->
+    <div class="card">
+        <h3>📝 Activity Log</h3>
+        <div class="log" id="activity-log"></div>
+        <button class="button" onclick="clearLog()" style="margin-top: 10px;">Clear Log</button>
+    </div>
+
+    <script>
+        // Configuration
+        const BACKEND_URL = 'http://localhost:3001';
+        const AVALANCHE_FUJI_RPC = 'https://api.avax-test.network/ext/bc/C/rpc';
+        const TREASURY_ADDRESS = '0x661b2210BedDD13f7C4825Fc62A66DBB726daB3a';
+        const SESSION_REGISTRY_ADDRESS = '0xd446D40DEA2328Ac239E5ff068Fe7a0beee479f8';
+
+        // Contract ABIs
+        const TREASURY_ABI = [
+            "function userBalances(address) external view returns (uint256)",
+            "function topUp() external payable"
+        ];
+
+        const SESSION_REGISTRY_ABI = [
+            "function startSession(address user, uint256 chargerId) external",
+            "function stopSession(uint256 sessionId, uint256 kWh, uint256 pricePerKWh, address chargePointOwner, uint8 platformFeePercent) external",
+            "function nextSessionId() external view returns (uint256)"
+        ];
+
+        // Global variables
+        let provider, signer, treasuryContract, sessionRegistryContract;
+        let walletAddress = null;
+        let currentSessionId = null;
+        let sessionStartTime = null;
+        let isCharging = false;
+
+        // Logging function
+        function log(message) {
+            const logElement = document.getElementById('activity-log');
+            const timestamp = new Date().toLocaleTimeString();
+            logElement.innerHTML += `${timestamp}: ${message}\n`;
+            logElement.scrollTop = logElement.scrollHeight;
+            console.log(message);
+        }
+
+        // Connect wallet
+        async function connectWallet() {
+            try {
+                if (typeof window.ethereum !== 'undefined') {
+                    // Request account access
+                    await window.ethereum.request({ method: 'eth_requestAccounts' });
+                    
+                    // Setup provider and signer
+                    provider = new ethers.providers.Web3Provider(window.ethereum);
+                    signer = provider.getSigner();
+                    walletAddress = await signer.getAddress();
+                    
+                    // Setup contracts
+                    treasuryContract = new ethers.Contract(TREASURY_ADDRESS, TREASURY_ABI, signer);
+                    sessionRegistryContract = new ethers.Contract(SESSION_REGISTRY_ADDRESS, SESSION_REGISTRY_ABI, signer);
+                    
+                    // Update UI
+                    document.getElementById('wallet-address').textContent = `Connected: ${walletAddress.substring(0, 6)}...${walletAddress.substring(38)}`;
+                    document.getElementById('topup-btn').disabled = false;
+                    document.getElementById('start-btn').disabled = false;
+                    
+                    log(`✅ Wallet connected: ${walletAddress}`);
+                    await updateBalance();
+                    
+                    // Switch to Avalanche Fuji if needed
+                    await switchToAvalanche();
+                    
+                } else {
+                    log('❌ Please install MetaMask or another Web3 wallet');
+                    alert('Please install MetaMask or another Web3 wallet');
+                }
+            } catch (error) {
+                log(`❌ Wallet connection failed: ${error.message}`);
+            }
+        }
+
+        // Switch to Avalanche Fuji network
+        async function switchToAvalanche() {
+            try {
+                await window.ethereum.request({
+                    method: 'wallet_switchEthereumChain',
+                    params: [{ chainId: '0xA869' }], // Avalanche Fuji testnet
+                });
+                log('✅ Switched to Avalanche Fuji testnet');
+            } catch (switchError) {
+                if (switchError.code === 4902) {
+                    try {
+                        await window.ethereum.request({
+                            method: 'wallet_addEthereumChain',
+                            params: [{
+                                chainId: '0xA869',
+                                chainName: 'Avalanche Fuji Testnet',
+                                nativeCurrency: {
+                                    name: 'AVAX',
+                                    symbol: 'AVAX',
+                                    decimals: 18
+                                },
+                                rpcUrls: ['https://api.avax-test.network/ext/bc/C/rpc'],
+                                blockExplorerUrls: ['https://testnet.snowtrace.io/']
+                            }]
+                        });
+                        log('✅ Added and switched to Avalanche Fuji testnet');
+                    } catch (addError) {
+                        log(`❌ Failed to add Avalanche network: ${addError.message}`);
+                    }
+                }
+            }
+        }
+
+        // Update balance
+        async function updateBalance() {
+            if (!treasuryContract || !walletAddress) return;
+            
+            try {
+                const balance = await treasuryContract.userBalances(walletAddress);
+                const balanceEth = ethers.utils.formatEther(balance);
+                document.getElementById('balance').textContent = parseFloat(balanceEth).toFixed(4);
+                log(`💰 Balance updated: ${balanceEth} AVAX`);
+            } catch (error) {
+                log(`❌ Failed to update balance: ${error.message}`);
+            }
+        }
+
+        // Top up balance
+        async function topUpBalance() {
+            if (!treasuryContract) {
+                log('❌ Wallet not connected');
+                return;
+            }
+
+            try {
+                log('💳 Depositing 0.1 AVAX to treasury...');
+                const tx = await treasuryContract.topUp({
+                    value: ethers.utils.parseEther("0.1")
+                });
+                
+                log(`📝 Top-up transaction sent: ${tx.hash}`);
+                await tx.wait();
+                log('✅ Top-up confirmed: +0.1 AVAX');
+                
+                await updateBalance();
+            } catch (error) {
+                log(`❌ Top-up failed: ${error.message}`);
+            }
+        }
+
+        // Start charging
+        async function startCharging() {
+            if (!walletAddress) {
+                log('❌ Please connect your wallet first');
+                return;
+            }
+
+            try {
+                // Check balance
+                const balance = await treasuryContract.userBalances(walletAddress);
+                const balanceEth = parseFloat(ethers.utils.formatEther(balance));
+                
+                if (balanceEth < 0.1) {
+                    log('❌ Insufficient balance (minimum 0.1 AVAX). Please top up first.');
+                    return;
+                }
+
+                // Start blockchain session
+                log('🔗 Starting blockchain session...');
+                const chargerNumericId = 1; // CHARGER001 -> 1
+                
+                // Get session ID before starting
+                const nextSessionId = await sessionRegistryContract.nextSessionId();
+                currentSessionId = nextSessionId.toNumber();
+                
+                const tx = await sessionRegistryContract.startSession(walletAddress, chargerNumericId);
+                log(`📝 Blockchain transaction sent: ${tx.hash}`);
+                
+                await tx.wait();
+                log(`✅ Blockchain session confirmed with ID: ${currentSessionId}`);
+                
+                // Call backend API
+                const response = await fetch(`${BACKEND_URL}/api/chargers/CHARGER001/start`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ idTag: walletAddress })
+                });
+                
+                if (response.ok) {
+                    const data = await response.json();
+                    log('✅ Backend start command sent');
+                } else {
+                    log('⚠️ Backend unavailable, blockchain session active');
+                }
+                
+                // Update UI
+                isCharging = true;
+                sessionStartTime = new Date();
+                document.getElementById('start-btn').disabled = true;
+                document.getElementById('stop-btn').disabled = false;
+                document.getElementById('session-info').textContent = `Session ${currentSessionId} - Started`;
+                
+                await updateBalance();
+                
+            } catch (error) {
+                log(`❌ Start charging failed: ${error.message}`);
+            }
+        }
+
+        // Stop charging
+        async function stopCharging() {
+            if (!walletAddress || !currentSessionId) {
+                log('❌ No active session to stop');
+                return;
+            }
+
+            try {
+                log('🔗 Stopping blockchain session...');
+                
+                // Calculate energy and cost (simulated values for demo)
+                const sessionDurationMinutes = (new Date() - sessionStartTime) / (1000 * 60);
+                const energyKWh = Math.max(1, Math.floor(sessionDurationMinutes * 2)); // 2 kWh per minute for demo
+                const energyScaled = energyKWh * 1000; // Scale for contract
+                
+                const pricePerKWh = ethers.utils.parseEther("0.01"); // 0.01 AVAX per kWh
+                const chargePointOwner = "0x9876543210987654321098765432109876543210";
+                const platformFeePercent = 5;
+                
+                const tx = await sessionRegistryContract.stopSession(
+                    currentSessionId,
+                    energyScaled,
+                    pricePerKWh,
+                    chargePointOwner,
+                    platformFeePercent
+                );
+                
+                log(`📝 Settlement transaction sent: ${tx.hash}`);
+                await tx.wait();
+                
+                const totalCost = (energyKWh * 0.01).toFixed(4);
+                log(`💰 Payment settled: ${energyKWh} kWh = ${totalCost} AVAX`);
+                
+                // Call backend API
+                const response = await fetch(`${BACKEND_URL}/api/chargers/CHARGER001/stop`, {
+                    method: 'POST'
+                });
+                
+                if (response.ok) {
+                    log('✅ Backend stop command sent');
+                } else {
+                    log('⚠️ Backend unavailable, blockchain settlement complete');
+                }
+                
+                // Update UI
+                isCharging = false;
+                currentSessionId = null;
+                sessionStartTime = null;
+                document.getElementById('start-btn').disabled = false;
+                document.getElementById('stop-btn').disabled = true;
+                document.getElementById('session-info').textContent = 'None';
+                
+                await updateBalance();
+                
+            } catch (error) {
+                log(`❌ Stop charging failed: ${error.message}`);
+            }
+        }
+
+        // Check system status
+        async function checkSystemStatus() {
+            try {
+                const response = await fetch(`${BACKEND_URL}/api/status`);
+                if (response.ok) {
+                    document.getElementById('backend-status').textContent = '✅ Online';
+                    document.getElementById('blockchain-status').textContent = '✅ Connected';
+                    
+                    // Get charger status
+                    const chargersResponse = await fetch(`${BACKEND_URL}/api/chargers`);
+                    if (chargersResponse.ok) {
+                        const chargersData = await chargersResponse.json();
+                        document.getElementById('charger-count').textContent = chargersData.chargers.length;
+                        
+                        if (chargersData.chargers.length > 0) {
+                            const charger = chargersData.chargers[0];
+                            document.getElementById('charger-status').textContent = charger.status;
+                            document.getElementById('charger-status').className = `status ${charger.status.toLowerCase()}`;
+                        }
+                    }
+                } else {
+                    document.getElementById('backend-status').textContent = '❌ Offline';
+                    document.getElementById('blockchain-status').textContent = '⚠️ Backend Down';
+                }
+            } catch (error) {
+                document.getElementById('backend-status').textContent = '❌ Error';
+                document.getElementById('blockchain-status').textContent = '❌ Error';
+                console.log('Status check failed:', error.message);
+            }
+        }
+
+        // Clear log
+        function clearLog() {
+            document.getElementById('activity-log').innerHTML = '';
+        }
+
+        // Initialize dashboard
+        function initDashboard() {
+            log('🚀 Dashboard initialized');
+            checkSystemStatus();
+            
+            // Update system status every 5 seconds
+            setInterval(checkSystemStatus, 5000);
+            
+            // Update session duration if charging
+            setInterval(() => {
+                if (isCharging && sessionStartTime) {
+                    const duration = new Date() - sessionStartTime;
+                    const hours = Math.floor(duration / (1000 * 60 * 60));
+                    const minutes = Math.floor((duration % (1000 * 60 * 60)) / (1000 * 60));
+                    const seconds = Math.floor((duration % (1000 * 60)) / 1000);
+                    
+                    document.getElementById('session-duration').textContent = 
+                        `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+                    
+                    // Simulate energy consumption
+                    const energyKWh = Math.max(0.1, duration / (1000 * 60 * 30)); // 1 kWh per 30 minutes
+                    const cost = energyKWh * 0.01; // 0.01 AVAX per kWh
+                    
+                    document.getElementById('energy-consumed').textContent = energyKWh.toFixed(1);
+                    document.getElementById('session-cost').textContent = cost.toFixed(4);
+                }
+            }, 1000);
+        }
+
+        // Start dashboard when page loads
+        window.addEventListener('load', initDashboard);
+    </script>
+</body>
+</html>
